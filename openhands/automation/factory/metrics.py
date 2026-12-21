@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ColumnElement, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -40,20 +40,20 @@ from openhands.automation.outcome_values import (
     OutcomeShape,
     OutcomeValueType,
     check_aggregation,
-    validate_outcome_key,
-    validate_outcome_stream_name,
 )
 from openhands.automation.schemas import (
-    FactoryMetricCardDefaultView,
+    CARD_ID_PATTERN,
     FactorySpecMetadata,
+    FactorySpecMetricCardMetadata,
+    FactorySpecMetricsMetadata,
+    FactorySpecScalarMetricCardMetadata,
+    FactorySpecTableMetricCardMetadata,
     OutcomeKeyDefinition,
 )
 from openhands.automation.utils import utcnow
 from openhands.automation.utils.time import UtcDatetime
 from openhands.automation.utils.visibility import visible_to
 
-
-CARD_ID_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 
 router = APIRouter(prefix="/v1/factories", tags=["Factory metrics"])
 
@@ -67,129 +67,6 @@ class AutomationOutcomeKeyDeclaration(OutcomeKeyDefinition):
     grain: OutcomeGrain | None = None
     shape: OutcomeShape | None = None
     columns: list[TableColumn] | None = None
-
-
-def _is_none(value: object) -> bool:
-    return value is None
-
-
-class MetricCardQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    key: str = Field(..., min_length=1, max_length=100)
-    stream_name: str | None = Field(
-        default=None, min_length=1, max_length=50, exclude_if=_is_none
-    )
-    operation: OutcomeAggregation
-
-    @field_validator("key")
-    @classmethod
-    def validate_key(cls, value: str) -> str:
-        return validate_outcome_key(value)
-
-    @field_validator("stream_name")
-    @classmethod
-    def validate_stream_name(cls, value: str | None) -> str | None:
-        return validate_outcome_stream_name(value) if value is not None else None
-
-
-class TableMetricCardQuery(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    key: str = Field(..., min_length=1, max_length=100)
-    stream_name: str | None = Field(
-        default=None, min_length=1, max_length=50, exclude_if=_is_none
-    )
-    headline_key: str | None = Field(
-        default=None, min_length=1, max_length=100, exclude_if=_is_none
-    )
-
-    @field_validator("key", "headline_key")
-    @classmethod
-    def validate_key(cls, value: str | None) -> str | None:
-        return validate_outcome_key(value) if value is not None else None
-
-    @field_validator("stream_name")
-    @classmethod
-    def validate_stream_name(cls, value: str | None) -> str | None:
-        return validate_outcome_stream_name(value) if value is not None else None
-
-
-class MetricCardDisplay(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    format: Literal["number", "currency", "percent", "duration"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    unit: str | None = Field(
-        default=None, min_length=1, max_length=40, exclude_if=_is_none
-    )
-    precision: int | None = Field(default=None, ge=0, le=6, exclude_if=_is_none)
-    currency: str | None = Field(
-        default=None, min_length=3, max_length=3, exclude_if=_is_none
-    )
-
-
-# Declared in schemas.py, where the installed metadata and a page placement use
-# it too. A subclass, not an alias: the manifest's OpenAPI component keeps this name.
-class MetricCardDefaultView(FactoryMetricCardDefaultView):
-    pass
-
-
-class BaseMetricCardDeclaration(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str = Field(..., min_length=1, max_length=64, pattern=CARD_ID_PATTERN)
-    title: str = Field(..., min_length=1, max_length=120)
-    description: str | None = Field(default=None, max_length=500, exclude_if=_is_none)
-    display: MetricCardDisplay | None = Field(default=None, exclude_if=_is_none)
-    default_view: MetricCardDefaultView | None = Field(
-        default=None, exclude_if=_is_none
-    )
-
-    @field_validator("title")
-    @classmethod
-    def strip_title(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("title must not be blank")
-        return stripped
-
-
-class ScalarMetricCardDeclaration(BaseMetricCardDeclaration):
-    type: Literal["metric"]
-    query: MetricCardQuery
-
-
-class TableMetricCardDeclaration(BaseMetricCardDeclaration):
-    type: Literal["table"]
-    query: TableMetricCardQuery
-
-
-MetricCardDeclaration = Annotated[
-    ScalarMetricCardDeclaration | TableMetricCardDeclaration,
-    Field(discriminator="type"),
-]
-
-
-class FactoryMetricsDefinition(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    cards: list[MetricCardDeclaration] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def check_card_ids(self) -> FactoryMetricsDefinition:
-        seen: set[str] = set()
-        duplicates: list[str] = []
-        for card in self.cards:
-            if card.id in seen:
-                duplicates.append(card.id)
-            seen.add(card.id)
-        if duplicates:
-            raise ValueError(
-                "Duplicate metric card id(s): " + ", ".join(sorted(set(duplicates)))
-            )
-        return self
 
 
 def outcome_declaration_dump(
@@ -313,21 +190,21 @@ def _factory_spec_metadata(factory: FactoryRow) -> FactorySpecMetadata | None:
     return FactorySpecMetadata.model_validate(factory.spec_metadata)
 
 
-def _stored_metrics(factory: FactoryRow) -> FactoryMetricsDefinition:
+def _stored_metrics(factory: FactoryRow) -> FactorySpecMetricsMetadata:
     metadata = _factory_spec_metadata(factory)
     if metadata is None:
-        return FactoryMetricsDefinition()
+        return FactorySpecMetricsMetadata()
     if metadata.metrics is not None:
-        return FactoryMetricsDefinition.model_validate(
-            metadata.metrics.model_dump(mode="json")
-        )
+        return metadata.metrics
     raw = metadata.manifest.get("metrics")
     if raw is None:
-        return FactoryMetricsDefinition()
-    return FactoryMetricsDefinition.model_validate(raw)
+        return FactorySpecMetricsMetadata()
+    return FactorySpecMetricsMetadata.model_validate(raw)
 
 
-def _card_by_id(metrics: FactoryMetricsDefinition) -> dict[str, MetricCardDeclaration]:
+def _card_by_id(
+    metrics: FactorySpecMetricsMetadata,
+) -> dict[str, FactorySpecMetricCardMetadata]:
     return {card.id: card for card in metrics.cards}
 
 
@@ -358,7 +235,7 @@ def _card_read_error(
 
 
 def _outcome_key_read_error(
-    factory: FactoryRow, card: MetricCardDeclaration, as_of: UtcDatetime
+    factory: FactoryRow, card: FactorySpecMetricCardMetadata, as_of: UtcDatetime
 ) -> FactoryPageCardRead | None:
     if reason := unsupported_outcome_key_reason(factory, card.query.key):
         return _card_read_error(
@@ -407,7 +284,7 @@ async def _read_scalar_metric_card(
     session: AsyncSession,
     user: AuthenticatedUser,
     factory: FactoryRow,
-    card: ScalarMetricCardDeclaration,
+    card: FactorySpecScalarMetricCardMetadata,
     window: MetricWindow,
     as_of: UtcDatetime,
 ) -> FactoryPageCardRead:
@@ -450,7 +327,7 @@ async def _read_table_headline(
     session: AsyncSession,
     user: AuthenticatedUser,
     factory: FactoryRow,
-    card: TableMetricCardDeclaration,
+    card: FactorySpecTableMetricCardMetadata,
     snapshot: AutomationOutcomeValue | None,
 ) -> float | int | None:
     if card.query.headline_key is None or snapshot is None:
@@ -491,7 +368,7 @@ async def _read_table_metric_card(
     session: AsyncSession,
     user: AuthenticatedUser,
     factory: FactoryRow,
-    card: TableMetricCardDeclaration,
+    card: FactorySpecTableMetricCardMetadata,
     window: MetricWindow,
     as_of: UtcDatetime,
 ) -> FactoryPageCardRead:
@@ -565,7 +442,7 @@ async def _read_metric_card(
     session: AsyncSession,
     user: AuthenticatedUser,
     factory: FactoryRow,
-    card: MetricCardDeclaration,
+    card: FactorySpecMetricCardMetadata,
     window: MetricWindow,
 ) -> FactoryPageCardRead:
     as_of = utcnow()

@@ -29,12 +29,7 @@ from pydantic import (
     model_validator,
 )
 
-from openhands.automation.factory.metrics import (
-    FactoryMetricsDefinition,
-    ScalarMetricCardDeclaration,
-    TableMetricCardDeclaration,
-    outcome_declarations_for_manifest,
-)
+from openhands.automation.factory.metrics import outcome_declarations_for_manifest
 from openhands.automation.outcome_values import OutcomeAggregation, check_aggregation
 from openhands.automation.plugin_specs import (
     _TRIGGER_ADAPTER,
@@ -60,6 +55,9 @@ from openhands.automation.plugin_specs import (
 from openhands.automation.schemas import (
     AutomationResponse,
     Factory,
+    FactorySpecMetricsMetadata,
+    FactorySpecScalarMetricCardMetadata,
+    FactorySpecTableMetricCardMetadata,
     OutcomeKeyDefinition,
     Trigger,
 )
@@ -156,7 +154,7 @@ class FactoryPluginDefinition(_StrictModel):
     schema_version: Literal["openhands.factory.plugin.v1"]
     inputs_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object"})
     automations: list[FactoryAutomationSpec] = Field(min_length=1)
-    metrics: FactoryMetricsDefinition | None = None
+    metrics: FactorySpecMetricsMetadata | None = None
 
     @model_validator(mode="after")
     def validate_inputs_schema(self) -> FactoryPluginDefinition:
@@ -933,12 +931,13 @@ _TABLE_ONLY_VIEW_FIELDS = ("max_rows",)
 
 
 def _metric_card_view_errors(
-    card: ScalarMetricCardDeclaration | TableMetricCardDeclaration, index: int
+    card: FactorySpecScalarMetricCardMetadata | FactorySpecTableMetricCardMetadata,
+    index: int,
 ) -> list[FactorySpecPreflightError]:
     view = card.default_view
     if view is None:
         return []
-    if isinstance(card, TableMetricCardDeclaration):
+    if isinstance(card, FactorySpecTableMetricCardMetadata):
         unsupported, card_type = _SCALAR_ONLY_VIEW_FIELDS, "table"
     else:
         unsupported, card_type = _TABLE_ONLY_VIEW_FIELDS, "metric"
@@ -958,7 +957,7 @@ def _metric_card_view_errors(
 
 
 def _factory_metrics_reference_errors(
-    metrics: FactoryMetricsDefinition | None,
+    metrics: FactorySpecMetricsMetadata | None,
     automations: list[FactoryAutomationPreview],
 ) -> list[FactorySpecPreflightError]:
     keys: dict[str, tuple[dict[str, Any], list[str]]] = {}
@@ -1044,7 +1043,7 @@ def _factory_metrics_reference_errors(
                 role="",
                 location=f"{location}.stream_name",
             )
-        if isinstance(card, ScalarMetricCardDeclaration):
+        if isinstance(card, FactorySpecScalarMetricCardMetadata):
             scalar_query = card.query
             if message := _metric_operation_error(
                 scalar_query.key, definition, scalar_query.operation
@@ -1061,7 +1060,7 @@ def _factory_metrics_reference_errors(
                     )
                 )
             continue
-        if not isinstance(card, TableMetricCardDeclaration):
+        if not isinstance(card, FactorySpecTableMetricCardMetadata):
             continue
         table_query = card.query
 
