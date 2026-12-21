@@ -43,7 +43,11 @@ from openhands.automation.outcome_values import (
     validate_outcome_key,
     validate_outcome_stream_name,
 )
-from openhands.automation.schemas import FactorySpecMetadata, OutcomeKeyDefinition
+from openhands.automation.schemas import (
+    FactoryMetricCardDefaultView,
+    FactorySpecMetadata,
+    OutcomeKeyDefinition,
+)
 from openhands.automation.utils import utcnow
 from openhands.automation.utils.time import UtcDatetime
 from openhands.automation.utils.visibility import visible_to
@@ -126,34 +130,10 @@ class MetricCardDisplay(BaseModel):
     )
 
 
-class MetricCardDefaultView(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    size: Literal["small", "tall", "large", "full"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    chart: Literal["none", "sparkline"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    window: Literal["24h", "7d", "30d", "all"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    group_by: Literal["none", "hour", "day", "week"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    headline: Literal["window_total", "rate", "last"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    per: Literal["hour", "day", "week"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    rate_of: OutcomeAggregation | None = Field(default=None, exclude_if=_is_none)
-    compare: Literal["previous_window"] | None = Field(
-        default=None, exclude_if=_is_none
-    )
-    max_rows: int | None = Field(
-        default=None, ge=1, le=MAX_TABLE_ROWS, exclude_if=_is_none
-    )
+# Declared in schemas.py, where the installed metadata and a page placement use
+# it too. A subclass, not an alias: the manifest's OpenAPI component keeps this name.
+class MetricCardDefaultView(FactoryMetricCardDefaultView):
+    pass
 
 
 class BaseMetricCardDeclaration(BaseModel):
